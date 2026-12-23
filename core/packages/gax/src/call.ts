@@ -66,8 +66,14 @@ export class OngoingCall {
   }
 
   /**
-   * Call calls the specified function. Result will be used to fulfill
-   * the promise.
+   * Calls the specified function and forwards the result to `this.callback`.
+   *
+   * `OngoingCallPromise` calls `GoogleError.parseGRPCStatusDetails` in its
+   * callback when `err.metadata` is present, but custom callbacks passed to
+   * `OngoingCall` do not (prefer Promises or call it manually). In both paths,
+   * if `func` returns a `Promise` canceller that rejects, the rejection is
+   * wrapped with `new GoogleError(err)`, dropping `code`, `metadata`, and
+   * status details. Synchronous throws from `func` are not caught here.
    *
    * @param {SimpleCallbackFunction} func
    *   A function for an API call.

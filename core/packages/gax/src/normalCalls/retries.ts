@@ -34,11 +34,27 @@ import {addTimeoutArg} from './timeout';
  * Creates a function equivalent to func, but that retries on certain
  * exceptions.
  *
+ * When `totalTimeoutMillis` or `maxRetries` is exhausted (including after
+ * `UNAVAILABLE` or `RESOURCE_EXHAUSTED`), `callback` receives a fresh
+ * `GoogleError` with `code` set to `Status.DEADLINE_EXCEEDED` and without
+ * `statusDetails`, `reason`, `domain`, `errorInfoMetadata`, `metadata`,
+ * `httpStatusCode`, `note`, or `cause` (when two or more failures accumulate,
+ * the error message currently appends each error's `statusDetails.toString()`).
+ *
+ * `maxRetries` counts total attempts including the initial call (`1`, `0`, and
+ * negative values each run once and still sleep before failing; contrast with
+ * `gaxServerStreamingRetries`, where `maxRetries` counts retries after the
+ * initial call). Non-zero `maxRetries` cannot be combined with
+ * `totalTimeoutMillis` (fails with `Status.INVALID_ARGUMENT`; `maxRetries: 0`
+ * currently bypasses that check). Backoff sleep is not clamped to
+ * `totalTimeoutMillis`, `totalTimeoutMillis: 0` runs once without sleeping, and
+ * rejected `Promise` cancellers are wrapped with `new GoogleError(err)`.
+ *
  * @private
  *
  * @param {GRPCCall} func - A function.
  * @param {RetryOptions} retry - Configures the exceptions upon which the
- *   function eshould retry, and the parameters to the exponential backoff retry
+ *   function should retry, and the parameters to the exponential backoff retry
  *   algorithm.
  * @param {GRPCCallOtherArgs} otherArgs - the additional arguments to be passed to func.
  * @param {string} [apiName] - the name of the API being called, used in error messages.
@@ -66,7 +82,9 @@ export function retryable(
    * Equivalent to ``func``, but retries upon transient failure.
    *
    * Retrying is done through an exponential backoff algorithm configured
-   * by the options in ``retry``.
+   * by the options in ``retry``. On exhaustion (`totalTimeoutMillis` or
+   * `maxRetries`), invokes `callback` with a new `GoogleError` whose `code` is
+   * `Status.DEADLINE_EXCEEDED`, without structured status details or metadata.
    * @param {RequestType} argument The request object.
    * @param {APICallback} callback The callback.
    * @return {GRPCCall}

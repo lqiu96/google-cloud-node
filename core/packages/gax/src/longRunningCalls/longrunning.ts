@@ -153,7 +153,8 @@ export class Operation extends EventEmitter {
    * The promise resolves to an array where the first element is the unpacked
    * result, the second element is the metadata, and the third element is the
    * raw response of the api call. The promise rejects if the operation returns
-   * an error.
+   * an error (only `message` and `code` are currently copied onto the
+   * `GoogleError`; `op.error.details` is omitted).
    */
   getOperation(): Promise<{}>;
   getOperation(callback: GetOperationCallback): void;

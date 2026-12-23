@@ -19,6 +19,15 @@
 // but we don't want to include the whole @grpc/grpc-js into the browser
 // bundle just to have this small enum.
 
+/**
+ * Numeric gRPC status codes (copied from `@grpc/grpc-js` to avoid bundling it
+ * in browser builds).
+ *
+ * REST fallback maps HTTP statuses to these codes (for example, `403` to `7`
+ * `PERMISSION_DENIED`, `409` to `10` `ABORTED` unless the body specifies
+ * `ALREADY_EXISTS`, `429` to `8` `RESOURCE_EXHAUSTED`, other `4xx` to
+ * `FAILED_PRECONDITION`, and other `5xx` to `INTERNAL`).
+ */
 export enum Status {
   OK = 0,
   CANCELLED,
@@ -39,6 +48,13 @@ export enum Status {
   UNAUTHENTICATED,
 }
 
+/**
+ * Explicit HTTP-to-gRPC status code overrides used by
+ * `rpcCodeFromHttpStatusCode`.
+ *
+ * Note that `409` maps to `Status.ABORTED` (`10`), not `ALREADY_EXISTS` (`6`),
+ * unless the service returns an explicit RPC status in the response body.
+ */
 export const HttpCodeToRpcCodeMap = new Map([
   [400, Status.INVALID_ARGUMENT],
   [401, Status.UNAUTHENTICATED],
@@ -53,7 +69,15 @@ export const HttpCodeToRpcCodeMap = new Map([
   [504, Status.DEADLINE_EXCEEDED],
 ]);
 
-// Maps HTTP status codes to gRPC status codes above.
+/**
+ * Maps an HTTP status code to a numeric gRPC {@link Status} code.
+ *
+ * Explicit mappings come from `HttpCodeToRpcCodeMap` (for example, `403` to
+ * `PERMISSION_DENIED`, `409` to `ABORTED`, `429` to `RESOURCE_EXHAUSTED`). All
+ * `2xx` codes map to `OK`, all other `4xx` codes (such as `402`, `405`, `408`,
+ * `412`, `422`) map to `FAILED_PRECONDITION`, all other `5xx` codes (such as
+ * `502`) map to `INTERNAL`, and everything else maps to `UNKNOWN`.
+ */
 export function rpcCodeFromHttpStatusCode(httpStatusCode: number): number {
   if (HttpCodeToRpcCodeMap.has(httpStatusCode)) {
     return HttpCodeToRpcCodeMap.get(httpStatusCode)!;

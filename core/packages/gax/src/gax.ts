@@ -44,12 +44,27 @@ import {RequestType} from './apitypes';
  * Typically the API clients will accept this as the second to the last
  * argument. See the examples below.
  * @typedef {Object} CallOptions
- * @property {number=} timeout - The client-side timeout for API calls.
- * @property {RetryOptions=} retry - determines whether and how to retry
- *   on transient errors. When set to null, the call will not retry.
- * @property {boolean=} autoPaginate - If set to false and the call is
- *   configured for paged iteration, page unrolling is not performed, instead
- *   the callback will be called with the response object.
+ * @property {number=} timeout - Client-side timeout for API calls in
+ *   milliseconds (defaults to `30000` in `CallSettings`; `0` also resets to
+ *   `30000` in the constructor). In `CallSettings.merge()`, when
+ *   `this.retry.retryCodes` is defined (including `[]`) and `options` omits
+ *   `retry: null`, `retry: undefined`, and `retry.backoffSettings`, the merged
+ *   timeout overwrites `initialRpcTimeoutMillis`, `maxRpcTimeoutMillis`, and
+ *   `totalTimeoutMillis` (even on `merge({})`).
+ * @property {RetryOptions=} retry - Determines whether and how to retry on
+ *   transient errors. Setting `null` (or `undefined` in `merge()`) disables
+ *   retries.
+ * @property {boolean=} autoPaginate - If set to `false` on a paged call, page
+ *   unrolling is skipped and the callback receives the response object. In
+ *   `CallSettings.merge()`, `{autoPaginate: true}` cannot re-enable it when the
+ *   base setting is `false`, and `{autoPaginate: undefined}` sets it to
+ *   `false`.
+ * @property {number=} maxRetries - For unary calls, total attempts including
+ *   the initial call (`1` runs once with no retries); for opt-in server
+ *   streaming retries, retries after the initial call (`0` runs once, `1` runs
+ *   twice). Ignored by `new CallSettings()`; applied only by
+ *   `CallSettings.merge()`, which deletes `totalTimeoutMillis` and throws
+ *   `TypeError` if the merged `retry` or `retry.backoffSettings` is missing.
  * @property {Object=} pageToken - If set and the call is configured for
  *   paged iteration, paged iteration is not performed and requested with this
  *   pageToken.
@@ -106,7 +121,7 @@ export class RetryOptions {
  * See the repo README for more about the parameters
  * https://github.com/googleapis/retry-request
  * Will be deprecated in a future release. Only relevant to server streaming calls
- * @typedef {Object} RetryOptions
+ * @typedef {Object} RetryRequestOptions
  * @property {boolean} objectMode - when true utilizes object mode in streams
  * @property {request} request - the request to retry
  * @property {number} noResponseRetries - number of times to retry on no response
@@ -132,6 +147,10 @@ export interface RetryRequestOptions {
 /**
  * Parameters to the exponential backoff algorithm for retrying.
  * @typedef {Object} BackoffSettings
+ * @property {number=} maxRetries - For unary calls, total attempts including
+ *   the initial request (`1` means no retries). For opt-in server streaming
+ *   retries, retries after the initial request (`0` runs once, `1` runs twice).
+ *   Non-zero values cannot be combined with `totalTimeoutMillis`.
  * @property {number} initialRetryDelayMillis - the initial delay time,
  *   in milliseconds, between the completion of the first failed request and the
  *   initiation of the first retrying request.
@@ -143,7 +162,7 @@ export interface RetryRequestOptions {
  *   ``retryDelayMultiplier`` will no longer be used to increase delay time.
  * @property {number} initialRpcTimeoutMillis - the initial timeout parameter
  *   to the request.
- * @propetry {number} rpcTimeoutMultiplier - the multiplier by which to
+ * @property {number} rpcTimeoutMultiplier - the multiplier by which to
  *   increase the timeout parameter between failed requests.
  * @property {number} maxRpcTimeoutMillis - the maximum timeout parameter, in
  *   milliseconds, for a request. When this value is reached,
@@ -152,25 +171,68 @@ export interface RetryRequestOptions {
  *   starting from when the initial request is sent, after which an error will
  *   be returned, regardless of the retrying attempts made meanwhile.
  */
+/**
+ * Parameters for the exponential backoff retry algorithm.
+ */
 export interface BackoffSettings {
+  /**
+   * For unary calls (`retryable`), total attempts including the initial call
+   * (`1`, `0`, and negative values each run once). For opt-in server streaming
+   * retries (`gaxServerStreamingRetries`), retries after the initial call (`0`
+   * runs once, `1` runs twice). Non-zero values cannot be combined with
+   * `totalTimeoutMillis` (`maxRetries: 0` currently bypasses that check).
+   */
   maxRetries?: number;
   initialRetryDelayMillis: number;
   retryDelayMultiplier: number;
   maxRetryDelayMillis: number;
   initialRpcTimeoutMillis?: number | null;
   maxRpcTimeoutMillis?: number | null;
+  /**
+   * Total timeout in milliseconds from the initial request. Cannot be combined
+   * with a non-zero `maxRetries` (fails with `Status.INVALID_ARGUMENT`).
+   */
   totalTimeoutMillis?: number | null;
   rpcTimeoutMultiplier?: number | null;
 }
 
+/**
+ * Per-call options passed to Google API client methods and
+ * `CallSettings.merge()`.
+ */
 export interface CallOptions {
+  /**
+   * Client-side timeout in milliseconds (defaults to `30000` in `CallSettings`;
+   * `0` also resets to `30000` in the constructor). In `CallSettings.merge()`,
+   * when `this.retry.retryCodes` is defined (including `[]`) and `options` does
+   * not pass `retry: null`, `retry: undefined`, or `retry.backoffSettings`, the
+   * merged timeout overwrites `initialRpcTimeoutMillis`, `maxRpcTimeoutMillis`,
+   * and `totalTimeoutMillis` (even on `merge({})`).
+   */
   timeout?: number;
+  /**
+   * Retry configuration for transient errors. Passing `null` (or `undefined` in
+   * `CallSettings.merge()`) disables retries.
+   */
   retry?: Partial<RetryOptions> | null;
+  /**
+   * Set to `false` on paged methods to return the response without unrolling.
+   * In `CallSettings.merge()`, `true` cannot re-enable auto-pagination when the
+   * base setting is `false`, and `undefined` sets it to `false`.
+   */
   autoPaginate?: boolean;
   maxResults?: number;
+  /**
+   * Unary total attempts including the initial call (opt-in server streaming
+   * retries count retries after the initial call). Ignored by
+   * `new CallSettings()`; applied only by `CallSettings.merge()`, which deletes
+   * `totalTimeoutMillis` and throws `TypeError` if the merged `retry` or
+   * `retry.backoffSettings` is `null` or `undefined`.
+   */
   maxRetries?: number;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   otherArgs?: {[index: string]: any};
+  /** Bundling options. Currently ignored by `CallSettings.merge()`. */
   bundleOptions?: BundleOptions | null;
   isBundling?: boolean;
   longrunning?: BackoffSettings;
@@ -209,13 +271,19 @@ export class CallSettings {
   signal?: AbortSignal;
 
   /**
+   * Creates a `CallSettings` instance.
+   *
+   * Note: `settings.maxRetries` is ignored by this constructor; apply it via
+   * `merge()` or `settings.retry.backoffSettings.maxRetries`.
+   *
    * @param {Object} settings - An object containing parameters of this settings.
-   * @param {number} settings.timeout - The client-side timeout for API calls.
-   *   This parameter is ignored for retrying calls.
+   * @param {number} settings.timeout - Client-side timeout for API calls in
+   *   milliseconds (defaults to `30000`; `0` also resets to `30000`). See
+   *   `merge()` for how this interacts with `retry.backoffSettings` timeouts.
    * @param {RetryOptions} settings.retry - The configuration for retrying upon
    *   transient error. If set to null, this call will not retry.
    * @param {boolean} settings.autoPaginate - If there is no `pageDescriptor`,
-   *   this attrbute has no meaning. Otherwise, determines whether a page
+   *   this attribute has no meaning. Otherwise, determines whether a page
    * streamed response should make the page structure transparent to the user by
    *   flattening the repeated field in the returned generator.
    * @param {number} settings.pageToken - If there is no `pageDescriptor`,
@@ -250,9 +318,30 @@ export class CallSettings {
   /**
    * Returns a new CallSettings merged from this and a CallOptions object.
    *
+   * Notes:
+   * - Checks `this.retry?.retryCodes` (including `[]`) before merging
+   *   `options.retry`. For any truthy `options` object (even `{}`), unless
+   *   `options` sets `retry: null`, `retry: undefined`, or
+   *   `retry.backoffSettings`, the timeout overwrites
+   *   `initialRpcTimeoutMillis`, `maxRpcTimeoutMillis`, and
+   *   `totalTimeoutMillis` (throwing `TypeError` if
+   *   `this.retry.backoffSettings` is missing). Passing `{timeout: 0}` or
+   *   `{timeout: undefined}` writes `0` or `undefined` into those fields while
+   *   resetting the merged `timeout` property to `30000`.
+   * - Passing `{retry: undefined}` disables retries (`retry` becomes `null`).
+   *   Supplying `options.retry.backoffSettings` replaces `backoffSettings`
+   *   wholesale instead of merging fields.
+   * - Providing `options.maxRetries` (when not `undefined`) deletes
+   *   `totalTimeoutMillis` on the merged `retry.backoffSettings` and throws
+   *   `TypeError` if the merged `retry` or `retry.backoffSettings` is `null` or
+   *   `undefined` (include both, or use `createMaxRetriesBackoffSettings`).
+   * - Passing `{autoPaginate: true}` does not override
+   *   `this.autoPaginate === false`; `{autoPaginate: undefined}` sets it to
+   *   `false`. `options.bundleOptions` is currently ignored.
+   *
    * @param {CallOptions} options - an instance whose values override
    *   those in this object. If null, ``merge`` returns a copy of this
-   *   object
+   *   object.
    * @return {CallSettings} The merged CallSettings instance.
    */
   merge(options?: CallOptions | null) {
@@ -605,8 +694,10 @@ export function createDefaultBackoffSettings() {
  * @param {number} maxRpcTimeoutMillis - the maximum timeout parameter, in
  *   milliseconds, for a request. When this value is reached,
  *   ``rpcTimeoutMultiplier`` will no longer be used to increase the timeout.
- * @param {number} maxRetries - the maximum number of retrying attempts that
- *   will be made. If reached, an error will be returned.
+ * @param {number} maxRetries - For unary calls, total attempts including the
+ *   initial call (`1` runs once with no retries). For opt-in server streaming
+ *   retries (`gaxServerStreamingRetries`), retries after the initial call (`0`
+ *   runs once, `1` runs twice). If reached, an error will be returned.
  * @return {BackoffSettings} a new settings.
  *
  */

@@ -66,7 +66,35 @@ export function getRawHttpResponsePayload(err: object): unknown {
   }
 }
 
+/**
+ * Error returned by Google API calls over gRPC or the REST fallback transport.
+ *
+ * When a `google.rpc.ErrorInfo` detail is decoded, its fields are promoted onto
+ * `reason`, `domain`, and `errorInfoMetadata` (there is no `errorInfo` object;
+ * inspect those properties directly).
+ *
+ * Retry exhaustion in `retryable`, rejected `Promise` cancellers (in
+ * `OngoingCall.call` and `retryable`), `cancel()` during retry backoff,
+ * long-running operation `getOperation()` / unpack helpers, and server
+ * streaming retry exhaustion (when `maxRetries !== 0`) currently create a fresh
+ * `GoogleError` that drops `statusDetails`, `reason`, `domain`,
+ * `errorInfoMetadata`, `metadata`, `httpStatusCode`, `note`, and `cause` (and
+ * `code` on rejected cancellers). On custom callback unary calls, prefer
+ * Promises or call `GoogleError.parseGRPCStatusDetails(err)` explicitly.
+ */
 export class GoogleError extends Error {
+  /**
+   * Numeric gRPC status code (see {@link Status}), not an HTTP status code.
+   *
+   * On REST fallback, HTTP statuses map to gRPC codes (for example, `403` to
+   * `7` `PERMISSION_DENIED`, `409` to `10` `ABORTED` unless the body specifies
+   * `ALREADY_EXISTS`, `429` to `8` `RESOURCE_EXHAUSTED`, other `4xx` to
+   * `FAILED_PRECONDITION`, and other `5xx` to `INTERNAL`); check
+   * `httpStatusCode` for the original HTTP status. If a non-`401`/`403` JSON
+   * error body omits both `error.status` and `error.code`, `code` stays
+   * `undefined`. On retry exhaustion (unary, or streaming with
+   * `maxRetries !== 0`), `code` is set to `Status.DEADLINE_EXCEEDED`.
+   */
   code?: Status;
   /**
    * The HTTP response status received by the REST fallback transport.
@@ -81,15 +109,41 @@ export class GoogleError extends Error {
    * response at all, such as an expired deadline or a connection error.
    */
   httpStatusCode?: number;
+  /**
+   * Optional diagnostic note, such as when a failure is not classified as
+   * transient or when streaming `maxRetries` is `0`. Summaries of prior retry
+   * errors are appended to `message`, not `note`.
+   */
   note?: string;
+  /** gRPC trailing metadata attached to the error, when available. */
   metadata?: Metadata;
+  /**
+   * Decoded `google.rpc.Status.details` protobuf messages.
+   *
+   * Internal gRPC and REST decoders populate this field as an array of decoded
+   * messages. On REST fallback errors, `parseHttpError` also populates an
+   * undeclared `details` array of protobufjs `Any` objects (rewriting unknown
+   * `@type` entries to `google.rpc.ResourceInfo`, or `[]` when absent); gRPC
+   * errors may set `details` to a string.
+   */
   statusDetails?: string | protobuf.Message<{}>[];
+  /** Promoted `google.rpc.ErrorInfo.reason`, if present in status details. */
   reason?: string;
+  /** Promoted `google.rpc.ErrorInfo.domain`, if present in status details. */
   domain?: string;
+  /**
+   * Promoted `google.rpc.ErrorInfo.metadata`, if present in status details.
+   * Kept separate from gRPC trailing `metadata`.
+   */
   errorInfoMetadata?: {[propName: string]: string};
 
-  // Parse details field in google.rpc.status wire over gRPC medatadata.
-  // Promote google.rpc.ErrorInfo if exist.
+  /**
+   * Parses `grpc-status-details-bin` from `err.metadata` into
+   * `err.statusDetails` in place and returns `err`, promoting
+   * `google.rpc.ErrorInfo` fields onto `reason`, `domain`, and
+   * `errorInfoMetadata` (last entry wins). Swallows decode errors and leaves
+   * existing fields unchanged when no details decode.
+   */
   static parseGRPCStatusDetails(err: GoogleError): GoogleError {
     const decoder = new GoogleErrorDecoder();
     try {
@@ -117,7 +171,11 @@ export class GoogleError extends Error {
     return err;
   }
 
-  // Parse http JSON error and promote google.rpc.ErrorInfo if exist.
+  /**
+   * Parses an HTTP JSON error payload into a `GoogleError` and promotes
+   * `google.rpc.ErrorInfo` fields (last entry wins). Currently mutates `json`
+   * in place and rewrites unknown `@type` entries to `google.rpc.ResourceInfo`.
+   */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   static parseHttpError(json: any): GoogleError {
     if (Array.isArray(json)) {
