@@ -203,10 +203,19 @@ export class Query<
    * This function returns a new (immutable) instance of the Query (rather than
    * modify the existing instance) to impose the filter.
    *
+   * Empty `in`/`not-in` arrays and any `array-contains`/`array-contains-any`
+   * query on `FieldPath.documentId()` throw synchronously; empty
+   * `in`/`not-in`/`array-contains-any` arrays on other fields are rejected by
+   * the server (guard empty arrays before querying). Scalar `null` or `NaN`
+   * throws synchronously for all operators except `==`, `!=`, and
+   * `array-contains` (arrays such as `[null]` pass client-side for
+   * `in`/`not-in`/`array-contains-any`). Calling `where()` after cursor methods
+   * (`startAt`, `startAfter`, `endBefore`, `endAt`) throws synchronously.
+   *
    * @param {string|FieldPath} fieldPath The name of a property value to compare.
-   * @param {string} opStr A comparison operation in the form of a string.
-   * Acceptable operator strings are "<", "<=", "==", "!=", ">=", ">", "array-contains",
-   * "in", "not-in", and "array-contains-any".
+   * @param {string} opStr A comparison operation string: `"<"`, `"<="`, `"=="`,
+   * `"!="`, `">="`, `">"`, `"array-contains"`, `"in"`, `"not-in"`, or
+   * `"array-contains-any"`.
    * @param {*} value The value to which to compare the field for inclusion in
    * a query.
    * @returns {Query} The created Query.
@@ -232,10 +241,14 @@ export class Query<
    * Creates and returns a new [Query]{@link Query} with the additional filter
    * that documents should satisfy the relation constraint(s) provided.
    *
-   * This function returns a new (immutable) instance of the Query (rather than
-   * modify the existing instance) to impose the filter.
+   * This function does not modify the existing instance; it returns a new
+   * Query, or this instance unchanged for an empty composite filter.
    *
    * @param {Filter} filter A unary or composite filter to apply to the Query.
+   * An empty composite filter (`Filter.and()` or `Filter.or()` with no
+   * arguments, or only empty nested filters) is ignored and returns this query
+   * unchanged (after checking cursor placement; guard empty arrays before
+   * spreading).
    * @returns {Query} The created Query.
    *
    * @example
@@ -414,7 +427,9 @@ export class Query<
    * ascending.
    *
    * This function returns a new (immutable) instance of the Query (rather than
-   * modify the existing instance) to impose the field mask.
+   * modify the existing instance) to impose the order. Documents missing the
+   * ordered field are excluded. Calling `orderBy()` after cursor methods
+   * (`startAt`, `startAfter`, `endBefore`, `endAt`) throws synchronously.
    *
    * @param {string|FieldPath} fieldPath The field to sort by.
    * @param {string=} directionStr Optional direction to sort by ('asc' or

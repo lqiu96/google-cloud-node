@@ -55,6 +55,11 @@ const MAX_SECONDS = 253402300799;
  * "smeared" so that no leap second table is needed for interpretation. Range is
  * from 0001-01-01T00:00:00Z to 9999-12-31T23:59:59.999999999Z.
  *
+ * Note: `Timestamp` does not implement `toJSON()`; `JSON.stringify()` outputs
+ * `{"_seconds":...,"_nanoseconds":...}` instead of an ISO string or
+ * `seconds`/`nanoseconds`. Convert with `toDate().toISOString()` or
+ * `toMillis()` before returning in JSON responses.
+ *
  * @see https://github.com/google/protobuf/blob/master/src/google/protobuf/timestamp.proto
  */
 export class Timestamp implements firestore.Timestamp {
@@ -266,8 +271,9 @@ export class Timestamp implements firestore.Timestamp {
   }
 
   /**
-   * Returns a new `Date` corresponding to this timestamp. This may lose
-   * precision.
+   * Returns a new `Date` corresponding to this timestamp. Sub-millisecond
+   * precision is lost; nanoseconds are rounded (`Math.round`), unlike
+   * `toMillis()`, which floors.
    *
    * @example
    * ```
@@ -289,6 +295,8 @@ export class Timestamp implements firestore.Timestamp {
 
   /**
    * Returns the number of milliseconds since Unix epoch 1970-01-01T00:00:00Z.
+   * Sub-millisecond nanoseconds are floored (`Math.floor`), unlike `toDate()`,
+   * which rounds.
    *
    * @example
    * ```
@@ -297,7 +305,7 @@ export class Timestamp implements firestore.Timestamp {
    * documentRef.get().then(snap => {
    *   let startTime = snap.get('startTime');
    *   let endTime = snap.get('endTime');
-   *   console.log(`Duration: ${endTime - startTime}`);
+   *   console.log(`Duration: ${endTime.toMillis() - startTime.toMillis()}`);
    * });
    *
    * ```
@@ -357,8 +365,14 @@ export class Timestamp implements firestore.Timestamp {
   }
 
   /**
-   * Converts this object to a primitive `string`, which allows `Timestamp` objects to be compared
-   * using the `>`, `<=`, `>=` and `>` operators.
+   * Converts this object to a zero-padded primitive `string`, allowing
+   * `Timestamp` objects to be compared using the `<`, `<=`, `>=`, and `>`
+   * operators.
+   *
+   * Do not subtract two `Timestamp` objects directly (`end - start`);
+   * JavaScript coerces the zero-padded strings to IEEE-754 floats and returns
+   * approximate seconds with precision loss rather than milliseconds. Use
+   * `end.toMillis() - start.toMillis()` instead.
    *
    * @returns {string} a string encoding of this object.
    */

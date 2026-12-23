@@ -143,7 +143,7 @@ export type PreparedWriteData =
 
 /**
  * A Firestore WriteBatch that can be used to atomically commit multiple write
- * operations at once.
+ * operations at once. This server SDK has no offline persistence or cache.
  *
  * @class WriteBatch
  */
@@ -361,6 +361,12 @@ export class WriteBatch implements firestore.WriteBatch {
    * updated by providing dot-separated field path strings or by providing
    * FieldPath objects.
    *
+   * Passing a nested object (such as `{a: {b: 1}}`) replaces the entire `a`
+   * map; use dot-separated paths (such as `'a.b'`) for one nested field, or
+   * `new FieldPath(...)` via alternating arguments for keys containing literal
+   * dots. Passing an empty object `{}` throws synchronously, and a
+   * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
+   *
    * A Precondition restricting this update can be specified as the last
    * argument.
    *
@@ -421,6 +427,12 @@ export class WriteBatch implements firestore.WriteBatch {
   /**
    * Atomically commits all pending operations to the database and verifies all
    * preconditions. Fails the entire write if any precondition is not met.
+   *
+   * `commit()` automatically retries `ABORTED`, `RESOURCE_EXHAUSTED`, and
+   * `UNAVAILABLE`. After `commit()` is called, adding further writes throws
+   * (create a new batch via `Firestore.batch()`). Calling `commit()` again does
+   * not throw and re-sends all writes, which repeats `FieldValue.increment()`,
+   * re-applies `arrayUnion()`, and can fail `create()` or preconditions.
    *
    * @returns {Promise.<Array.<WriteResult>>} A Promise that resolves
    * when this batch completes.

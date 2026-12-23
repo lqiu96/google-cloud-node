@@ -306,7 +306,7 @@ export class DocumentReference<
    * let documentRef = firestore.collection('col').doc();
    *
    * documentRef.create({foo: 'bar'}).then((res) => {
-   *   console.log(`Document created at ${res.updateTime}`);
+   *   console.log(`Document created at ${res.writeTime}`);
    * }).catch((err) => {
    *   console.log(`Failed to create document: ${err}`);
    * });
@@ -394,7 +394,7 @@ export class DocumentReference<
    * let documentRef = firestore.doc('col/doc');
    *
    * documentRef.set({foo: 'bar'}).then(res => {
-   *   console.log(`Document written at ${res.updateTime}`);
+   *   console.log(`Document written at ${res.writeTime}`);
    * });
    * ```
    */
@@ -426,7 +426,12 @@ export class DocumentReference<
    *
    * The update() method accepts either an object with field paths encoded as
    * keys and field values encoded as values, or a variable number of arguments
-   * that alternate between field paths and field values.
+   * that alternate between field paths and field values. Passing a nested
+   * object (such as `{a: {b: 1}}`) replaces the entire `a` map; use
+   * dot-separated paths (such as `'a.b'`) to update one nested field, or
+   * `new FieldPath(...)` via alternating arguments for field names containing
+   * literal dots. Passing an empty object `{}` throws synchronously, and a
+   * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
    *
    * A Precondition restricting this update can be specified as the last
    * argument.
@@ -447,7 +452,7 @@ export class DocumentReference<
    * let documentRef = firestore.doc('col/doc');
    *
    * documentRef.update({foo: 'bar'}).then(res => {
-   *   console.log(`Document updated at ${res.updateTime}`);
+   *   console.log(`Document updated at ${res.writeTime}`);
    * });
    * ```
    */

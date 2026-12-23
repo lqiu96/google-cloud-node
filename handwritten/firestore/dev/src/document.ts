@@ -276,6 +276,7 @@ export class DocumentSnapshot<
    *
    * documentRef.get().then((documentSnapshot) => {
    *   if (documentSnapshot.exists) {
+   *     // Convert Timestamp/GeoPoint fields before JSON output (no toJSON()).
    *     console.log(`Data: ${JSON.stringify(documentSnapshot.data())}`);
    *   }
    * });
@@ -404,7 +405,9 @@ export class DocumentSnapshot<
 
   /**
    * Retrieves all fields in the document as an object. Returns 'undefined' if
-   * the document doesn't exist.
+   * the document doesn't exist. Returned `Timestamp` and `GeoPoint` values are
+   * live SDK instances without `toJSON()`; convert them (for example via
+   * `toDate().toISOString()` or `{latitude, longitude}`) before serializing.
    *
    * @returns {T|undefined} An object containing all fields in the document or
    * 'undefined' if the document doesn't exist.
@@ -415,6 +418,7 @@ export class DocumentSnapshot<
    *
    * documentRef.get().then(documentSnapshot => {
    *   let data = documentSnapshot.data();
+   *   // Convert Timestamp/GeoPoint fields before JSON output (no toJSON()).
    *   console.log(`Retrieved data: ${JSON.stringify(data)}`);
    * });
    * ```
@@ -637,7 +641,10 @@ export class QueryDocumentSnapshot<
   }
 
   /**
-   * Retrieves all fields in the document as an object.
+   * Retrieves all fields in the document as an object. Returned `Timestamp`
+   * and `GeoPoint` values are live SDK instances without `toJSON()`; convert
+   * them (for example via `toDate().toISOString()` or `{latitude, longitude}`)
+   * before serializing.
    *
    * @override
    *
@@ -649,6 +656,7 @@ export class QueryDocumentSnapshot<
    *
    * query.get().forEach(documentSnapshot => {
    *   let data = documentSnapshot.data();
+   *   // Convert Timestamp/GeoPoint fields before JSON output (no toJSON()).
    *   console.log(`Retrieved data: ${JSON.stringify(data)}`);
    * });
    * ```

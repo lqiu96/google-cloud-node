@@ -496,10 +496,21 @@ declare namespace FirebaseFirestore {
      */
     useBigInt?: boolean;
     /**
-     * Whether to skip nested properties that are set to `undefined` during
-     * object serialization. If set to `true`, these properties are skipped
-     * and not written to Firestore. If set `false` or omitted, the SDK throws
-     * an exception when it encounters properties of type `undefined`.
+     * Whether to skip top-level and nested object properties set to `undefined`
+     * during serialization. If `true`, those properties are omitted,
+     * `undefined` elements are removed from arrays (compacting indices, so
+     * `[1, undefined, 2]` becomes `[1, 2]`), and non-empty nested objects whose
+     * properties are all `undefined` are omitted (explicit `{}` is kept).
+     *
+     * Warning: when `true`, passing an all-`undefined` nested object to
+     * `update()` (such as `update({a: {b: undefined}})`) or naming an
+     * `undefined` or all-`undefined` field in `set(..., {mergeFields})` keeps
+     * the path in the update mask without a value, deleting that field on the
+     * server. Standalone `undefined` arguments (such as
+     * `update('a', undefined)` or `where('a', '==', undefined)`) throw
+     * immediately, and `FieldValue.arrayUnion(undefined)` /
+     * `arrayRemove(undefined)` throw when passed to a write. If `false` or
+     * omitted, the SDK throws on `undefined`.
      */
     ignoreUndefinedProperties?: boolean;
     /**
@@ -551,13 +562,22 @@ declare namespace FirebaseFirestore {
     /** Set to false or omit to indicate a read-write transaction. */
     readOnly?: false;
     /**
-     * The maximum number of attempts for this transaction. Defaults to 5.
+     * The maximum number of attempts for this transaction. Defaults to 5
+     * (capped at 11 total attempts).
      */
     maxAttempts?: number;
   }
   /**
    * `Firestore` represents a Firestore Database and is the entry point for all
    * Firestore operations.
+   *
+   * This server SDK authenticates with IAM credentials and bypasses Firestore
+   * Security Rules; enforce per-user authorization in application code. RPC
+   * errors set `err.code` to a numeric gRPC status code (see
+   * {@link GrpcStatus}, such as `3` INVALID_ARGUMENT, `5` NOT_FOUND,
+   * `6` ALREADY_EXISTS, `7` PERMISSION_DENIED, `8` RESOURCE_EXHAUSTED,
+   * `9` FAILED_PRECONDITION, and `10` ABORTED), rather than string codes like
+   * `'not-found'`.
    */
   export class Firestore {
     /**
@@ -669,7 +689,15 @@ declare namespace FirebaseFirestore {
       bulkWriter?: BulkWriter,
     ): Promise<void>;
     /**
-     * Terminates the Firestore client and closes all open streams.
+     * Terminates the Firestore client and closes its internal
+     * `recursiveDelete()` `BulkWriter`, if any.
+     *
+     * Does not automatically close active `onSnapshot()` listeners or
+     * user-created `BulkWriter` instances. Unsubscribe listeners and `close()`
+     * user-created `BulkWriter` instances first; call once on shutdown rather
+     * than per request. If any remain open, the returned Promise rejects with a
+     * plain string message (not an `Error` instance). A terminated client
+     * cannot be reused.
      *
      * @returns A Promise that resolves when the client is terminated.
      */
@@ -695,29 +723,39 @@ declare namespace FirebaseFirestore {
      * A read-write transaction obtains a pessimistic lock on all documents that
      * are read during the transaction. These locks block other transactions,
      * batched writes, and other non-transactional writes from changing that
-     * document. Any writes in a read-write transactions are committed once
+     * document. Any writes in a read-write transaction are committed once
      * 'updateFunction' resolves, which also releases all locks.
      *
-     * If a read-write transaction fails with contention, the transaction is
-     * retried up to five times. The `updateFunction` is invoked once for each
-     * attempt.
+     * If a read-write transaction fails with a retryable error, it runs up to
+     * five times total by default (1 initial attempt plus up to 4 retries;
+     * configurable via `maxAttempts`, capped at 11 total attempts).
+     * `updateFunction` must return a native `Promise` (`instanceof Promise`)
+     * and runs once per attempt, so avoid non-idempotent external side effects.
+     *
+     * Errors with a retryable numeric `code` (`ABORTED`, `RESOURCE_EXHAUSTED`,
+     * `UNAVAILABLE`, HTTP `409`, `CANCELLED`, `UNKNOWN`, `DEADLINE_EXCEEDED`,
+     * `INTERNAL`, `UNAUTHENTICATED`, and expired-transaction
+     * `INVALID_ARGUMENT`) are retried even when thrown or rejected by
+     * `updateFunction`; avoid setting those numeric codes (such as
+     * `{code: 409}`) on application errors. `RESOURCE_EXHAUSTED` and `409`
+     * reset backoff to the maximum base delay (60 seconds; 30 to 90 seconds
+     * with +/-50% jitter, retained for remaining retries in the same
+     * transaction).
      *
      * Read-only transactions do not lock documents. They can be used to read
      * documents at a consistent snapshot in time, which may be up to 60 seconds
      * in the past. Read-only transactions are not retried.
      *
-     * Transactions time out after 60 seconds if no documents are read.
-     * Transactions that are not committed within than 270 seconds are also
-     * aborted. Any remaining locks are released when a transaction times out.
+     * Transactions expire after 60 seconds of idle time or if not committed
+     * within 270 seconds (held locks have a 20-second deadline). Any remaining
+     * locks are released when a transaction times out.
      *
      * @param updateFunction The function to execute within the transaction
      * context.
      * @param transactionOptions Transaction options.
-     * @returns If the transaction completed successfully or was explicitly
-     * aborted (by the updateFunction returning a failed Promise), the Promise
-     * returned by the updateFunction will be returned here. Else if the
-     * transaction failed, a rejected Promise with the corresponding failure
-     * error will be returned.
+     * @returns A Promise resolving to `updateFunction`'s result on success,
+     * rejecting with `updateFunction`'s error if it throws or rejects with a
+     * non-retryable error, or rejecting with the final failure error otherwise.
      */
     runTransaction<T>(
       updateFunction: (transaction: Transaction) => Promise<T>,
@@ -781,6 +819,10 @@ declare namespace FirebaseFirestore {
    *
    * Latitude values are in the range of [-90, 90].
    * Longitude values are in the range of [-180, 180].
+   *
+   * Note: `GeoPoint` does not implement `toJSON()`; `JSON.stringify()` outputs
+   * `{"_latitude":...,"_longitude":...}`. Extract `{latitude, longitude}`
+   * before returning in JSON responses.
    */
   export class GeoPoint {
     /**
@@ -915,7 +957,11 @@ declare namespace FirebaseFirestore {
      * does not exist.
      *
      * Nested fields can be updated by providing dot-separated field path
-     * strings.
+     * strings (passing a nested object such as `{a: {b: 1}}` replaces the
+     * entire `a` map). For field names containing literal dots, use
+     * `new FieldPath(...)` with the alternating field/value overload. Passing
+     * an empty object `{}` throws synchronously, and a
+     * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
      *
      * @param documentRef A reference to the document to be updated.
      * @param data An object containing the fields and values with which to
@@ -938,7 +984,9 @@ declare namespace FirebaseFirestore {
      * strings or by providing FieldPath objects.
      *
      * A `Precondition` restricting this update can be specified as the last
-     * argument.
+     * argument. Passing a nested object value replaces that entire map; use
+     * `new FieldPath(...)` for field names containing literal dots. A
+     * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
      *
      * @param documentRef A reference to the document to be updated.
      * @param field The first field to update.
@@ -1247,11 +1295,9 @@ declare namespace FirebaseFirestore {
    *
    * A `WriteBatch` object can be acquired by calling `Firestore.batch()`. It
    * provides methods for adding writes to the write batch. None of the
-   * writes will be committed (or visible locally) until `WriteBatch.commit()`
-   * is called.
+   * writes will be committed until `WriteBatch.commit()` is called.
    *
-   * Unlike transactions, write batches are persisted offline and therefore are
-   * preferable when you don't need to condition your writes on read data.
+   * This server SDK has no offline persistence or local cache.
    */
   export class WriteBatch {
     private constructor();
@@ -1303,7 +1349,11 @@ declare namespace FirebaseFirestore {
      * and the entire batch will be rejected.
      *
      * Nested fields can be updated by providing dot-separated field path
-     * strings.
+     * strings (passing a nested object such as `{a: {b: 1}}` replaces the
+     * entire `a` map). For field names containing literal dots, use
+     * `new FieldPath(...)` with the alternating field/value overload. Passing
+     * an empty object `{}` throws synchronously, and a
+     * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
      *
      * @param documentRef A reference to the document to be updated.
      * @param data An object containing the fields and values with which to
@@ -1326,13 +1376,15 @@ declare namespace FirebaseFirestore {
      * strings or by providing FieldPath objects.
      *
      * A `Precondition` restricting this update can be specified as the last
-     * argument.
+     * argument. Passing a nested object value replaces that entire map; use
+     * `new FieldPath(...)` for field names containing literal dots. A
+     * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
      *
      * @param documentRef A reference to the document to be updated.
      * @param field The first field to update.
      * @param value The first value
      * @param fieldsOrPrecondition An alternating list of field paths and values
-     * to update, optionally followed a `Precondition` to enforce on this
+     * to update, optionally followed by a `Precondition` to enforce on this
      * update.
      * @throws Error If the provided input is not valid Firestore data.
      * @returns This `WriteBatch` instance. Used for chaining method calls.
@@ -1356,6 +1408,13 @@ declare namespace FirebaseFirestore {
     ): WriteBatch;
     /**
      * Commits all of the writes in this write batch as a single atomic unit.
+     *
+     * `commit()` automatically retries `ABORTED`, `RESOURCE_EXHAUSTED`, and
+     * `UNAVAILABLE`. After `commit()` is called, adding further writes throws
+     * (create a new batch via `Firestore.batch()`). Calling `commit()` again
+     * does not throw and re-sends all writes, which repeats
+     * `FieldValue.increment()`, re-applies `arrayUnion()`, and can fail
+     * `create()` or preconditions.
      *
      * @returns A Promise resolved once all of the writes in the batch have been
      * successfully written to the backend as an atomic unit.
@@ -1513,7 +1572,11 @@ declare namespace FirebaseFirestore {
      * The update will fail if applied to a document that does not exist.
      *
      * Nested fields can be updated by providing dot-separated field path
-     * strings.
+     * strings (passing a nested object such as `{a: {b: 1}}` replaces the
+     * entire `a` map). For field names containing literal dots, use
+     * `new FieldPath(...)` with the alternating field/value overload. Passing
+     * an empty object `{}` throws synchronously, and a
+     * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
      *
      * @param data An object containing the fields and values with which to
      * update the document.
@@ -1533,7 +1596,9 @@ declare namespace FirebaseFirestore {
      * strings or by providing FieldPath objects.
      *
      * A `Precondition` restricting this update can be specified as the last
-     * argument.
+     * argument. Passing a nested object value replaces that entire map; use
+     * `new FieldPath(...)` for field names containing literal dots. A
+     * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
      *
      * @param field The first field to update.
      * @param value The first value.
@@ -1639,7 +1704,9 @@ declare namespace FirebaseFirestore {
     readonly readTime: Timestamp;
     /**
      * Retrieves all fields in the document as an Object. Returns 'undefined' if
-     * the document doesn't exist.
+     * the document doesn't exist. Returned `Timestamp` and `GeoPoint` values
+     * are live SDK instances without `toJSON()`; convert them (for example via
+     * `toDate().toISOString()` or `{latitude, longitude}`) before serializing.
      *
      * @returns An Object containing all fields in the document.
      */
@@ -1687,7 +1754,10 @@ declare namespace FirebaseFirestore {
      */
     readonly updateTime: Timestamp;
     /**
-     * Retrieves all fields in the document as an Object.
+     * Retrieves all fields in the document as an Object. Returned `Timestamp`
+     * and `GeoPoint` values are live SDK instances without `toJSON()`; convert
+     * them (for example via `toDate().toISOString()` or
+     * `{latitude, longitude}`) before serializing.
      *
      * @override
      * @returns An Object containing all fields in the document.
@@ -1737,8 +1807,20 @@ declare namespace FirebaseFirestore {
      * This function returns a new (immutable) instance of the Query (rather
      * than modify the existing instance) to impose the filter.
      *
+     * Empty `in`/`not-in` arrays and any `array-contains`/`array-contains-any`
+     * query on `FieldPath.documentId()` throw synchronously; empty
+     * `in`/`not-in`/`array-contains-any` arrays on other fields are rejected by
+     * the server (guard empty arrays before querying). Scalar `null` or `NaN`
+     * throws synchronously for all operators except `==`, `!=`, and
+     * `array-contains` (arrays such as `[null]` pass client-side for
+     * `in`/`not-in`/`array-contains-any`). Calling `where()` after cursor
+     * methods (`startAt`, `startAfter`, `endBefore`, `endAt`) throws
+     * synchronously.
+     *
      * @param fieldPath The path to compare
-     * @param opStr The operation string (e.g "<", "<=", "==", ">", ">=").
+     * @param opStr The operation string: `"<"`, `"<="`, `"=="`, `"!="`, `">="`,
+     *   `">"`, `"array-contains"`, `"in"`, `"not-in"`, or
+     *   `"array-contains-any"`.
      * @param value The value for comparison
      * @returns The created Query.
      */
@@ -1749,13 +1831,15 @@ declare namespace FirebaseFirestore {
     ): Query<AppModelType, DbModelType>;
     /**
      * Creates and returns a new [Query]{@link Query} with the additional filter
-     * that documents should satisfy the relation constraint provided. Documents
-     * must contain the field specified in the filter.
+     * that documents should satisfy the relation constraint(s) provided.
      *
-     * This function returns a new (immutable) instance of the Query (rather than
-     * modify the existing instance) to impose the filter.
+     * This function does not modify the existing instance; it returns a new
+     * Query, or this instance unchanged for an empty composite filter.
      *
-     * @param {Filter} filter A filter to apply to the Query.
+     * @param {Filter} filter A filter to apply to the Query. An empty composite
+     *   filter (`Filter.and()` or `Filter.or()` with no arguments, or only
+     *   empty nested filters) is ignored and returns this query unchanged
+     *   (after checking cursor placement; guard empty arrays before spreading).
      * @returns {Query} The created Query.
      */
     where(filter: Filter): Query<AppModelType, DbModelType>;
@@ -1764,7 +1848,9 @@ declare namespace FirebaseFirestore {
      * specified field, optionally in descending order instead of ascending.
      *
      * This function returns a new (immutable) instance of the Query (rather
-     * than modify the existing instance) to impose the order.
+     * than modify the existing instance) to impose the order. Documents missing
+     * the ordered field are excluded. Calling `orderBy()` after cursor methods
+     * (`startAt`, `startAfter`, `endBefore`, `endAt`) throws synchronously.
      *
      * @param fieldPath The field to sort by.
      * @param directionStr Optional direction to sort by ('asc' or 'desc'). If
@@ -3038,6 +3124,11 @@ declare namespace FirebaseFirestore {
    * "smeared" so that no leap second table is needed for interpretation. Range
    * is from 0001-01-01T00:00:00Z to 9999-12-31T23:59:59.999999999Z.
    *
+   * Note: `Timestamp` does not implement `toJSON()`; `JSON.stringify()` outputs
+   * `{"_seconds":...,"_nanoseconds":...}` instead of an ISO string or
+   * `seconds`/`nanoseconds`. Convert with `toDate().toISOString()` or
+   * `toMillis()` before returning in JSON responses.
+   *
    * @see https://github.com/google/protobuf/blob/master/src/google/protobuf/timestamp.proto
    */
   export class Timestamp {
@@ -3098,8 +3189,9 @@ declare namespace FirebaseFirestore {
      */
     toInstant(): Temporal.Instant;
     /**
-     * Returns a new `Date` corresponding to this timestamp. This may lose
-     * precision.
+     * Returns a new `Date` corresponding to this timestamp. Sub-millisecond
+     * precision is lost; nanoseconds are rounded (`Math.round`), unlike
+     * `toMillis()`, which floors.
      *
      * @returns JavaScript `Date` object representing the same point in time as
      * this `Timestamp`, with millisecond precision.
@@ -3107,6 +3199,8 @@ declare namespace FirebaseFirestore {
     toDate(): Date;
     /**
      * Returns the number of milliseconds since Unix epoch 1970-01-01T00:00:00Z.
+     * Sub-millisecond nanoseconds are floored (`Math.floor`), unlike
+     * `toDate()`, which rounds.
      *
      * @returns The point in time corresponding to this timestamp, represented as
      * the number of milliseconds since Unix epoch 1970-01-01T00:00:00Z.
@@ -3120,8 +3214,14 @@ declare namespace FirebaseFirestore {
      */
     isEqual(other: Timestamp): boolean;
     /**
-     * Converts this object to a primitive `string`, which allows `Timestamp` objects to be compared
-     * using the `>`, `<=`, `>=` and `>` operators.
+     * Converts this object to a zero-padded primitive `string`, allowing
+     * `Timestamp` objects to be compared using the `<`, `<=`, `>=`, and `>`
+     * operators.
+     *
+     * Do not subtract two `Timestamp` objects directly (`end - start`);
+     * JavaScript coerces the zero-padded strings to IEEE-754 floats and returns
+     * approximate seconds with precision loss rather than milliseconds. Use
+     * `end.toMillis() - start.toMillis()` instead.
      *
      * @returns a string encoding of this object.
      */
@@ -3168,6 +3268,15 @@ declare namespace FirebaseFirestore {
   export const v1: typeof import('@google-cloud/firestore-api').v1;
   /**
    * Status codes returned by Firestore's gRPC calls.
+   *
+   * When importing `@google-cloud/firestore` directly as a value in Node.js
+   * ESM, `import {GrpcStatus}` fails because the package is CommonJS and
+   * defines `GrpcStatus` lazily via `Object.defineProperty`. Read it from the
+   * default import instead (requires `NodeNext` or `esModuleInterop` in
+   * TypeScript; `import type {GrpcStatus}` still works):
+   * `import pkg, {Firestore} from '@google-cloud/firestore';`
+   * `const {GrpcStatus} = pkg;`
+   * When importing from `firebase-admin/firestore`, named `GrpcStatus` works.
    */
   export enum GrpcStatus {
     OK = 0,
@@ -3206,8 +3315,9 @@ declare namespace FirebaseFirestore {
      * Returns a new Filter that can be used to constrain the value of a Document property.
      *
      * @param {string|FieldPath} fieldPath The name of a property value to compare.
-     * @param {string} opStr A comparison operation in the form of a string
-     * (e.g., "<").
+     * @param {string} opStr A comparison operation string: `"<"`, `"<="`,
+     * `"=="`, `"!="`, `">="`, `">"`, `"array-contains"`, `"in"`, `"not-in"`, or
+     * `"array-contains-any"`.
      * @param {*} value The value to which to compare the field for inclusion in
      * a query.
      * @returns {Filter} The created Filter.
@@ -3236,7 +3346,11 @@ declare namespace FirebaseFirestore {
      * The returned Filter can be applied to [Query.where()]{@link Query#where},
      * [Filter.or()]{@link Filter#or}, or [Filter.and()]{@link Filter#and}. When
      * applied to a [Query]{@link Query} it requires that documents must satisfy
-     * one of the provided {@link Filter}s.
+     * at least one of the provided {@link Filter}s. Passing zero filters
+     * produces an empty filter that `Query.where()` ignores (leaving other
+     * filters unchanged, or matching all documents if no other filters apply;
+     * empty nested filters are also stripped). Guard empty arrays before
+     * spreading.
      *
      * @param {...Filter} filters  Optional. The {@link Filter}s
      * for OR operation. These must be created with calls to {@link Filter#where},
@@ -3266,10 +3380,13 @@ declare namespace FirebaseFirestore {
      * The returned Filter can be applied to [Query.where()]{@link Query#where},
      * [Filter.or()]{@link Filter#or}, or [Filter.and()]{@link Filter#and}. When
      * applied to a [Query]{@link Query} it requires that documents must satisfy
-     * one of the provided {@link Filter}s.
+     * all of the provided {@link Filter}s. Passing zero filters produces an
+     * empty filter that `Query.where()` ignores (leaving other filters
+     * unchanged, or matching all documents if no other filters apply; empty
+     * nested filters are also stripped). Guard empty arrays before spreading.
      *
      * @param {...Filter} filters  Optional. The {@link Filter}s
-     * for OR operation. These must be created with calls to {@link Filter#where},
+     * for AND operation. These must be created with calls to {@link Filter#where},
      * {@link Filter#or}, or {@link Filter#and}.
      * @returns {Filter} The created {@link Filter}.
      *
@@ -3278,9 +3395,9 @@ declare namespace FirebaseFirestore {
      * let collectionRef = firestore.collection('col');
      *
      * // doc.foo == 'bar' && doc.baz > 0
-     * let orFilter = Filter.and(Filter.where('foo', '==', 'bar'), Filter.where('baz', '>', 0));
+     * let andFilter = Filter.and(Filter.where('foo', '==', 'bar'), Filter.where('baz', '>', 0));
      *
-     * collectionRef.where(orFilter).get().then(querySnapshot => {
+     * collectionRef.where(andFilter).get().then(querySnapshot => {
      *   querySnapshot.forEach(documentSnapshot => {
      *     console.log(`Found document at ${documentSnapshot.ref.path}`);
      *   });

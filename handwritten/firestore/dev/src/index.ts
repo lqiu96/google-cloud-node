@@ -392,7 +392,16 @@ const MAX_CONCURRENT_REQUESTS_PER_CLIENT = 100;
  */
 
 /**
- * Status codes returned by GRPC operations.
+ * Status codes returned by gRPC operations.
+ *
+ * When importing `@google-cloud/firestore` directly as a value in Node.js ESM,
+ * `import {GrpcStatus}` fails because the package is CommonJS and defines
+ * `GrpcStatus` lazily via `Object.defineProperty`. Read it from the default
+ * import instead (requires `NodeNext` or `esModuleInterop` in TypeScript;
+ * `import type {GrpcStatus}` still works):
+ * `import pkg, {Firestore} from '@google-cloud/firestore';`
+ * `const {GrpcStatus} = pkg;`
+ * When importing from `firebase-admin/firestore`, named `GrpcStatus` works.
  *
  * @see https://github.com/grpc/grpc/blob/master/doc/statuscodes.md
  *
@@ -403,6 +412,13 @@ const MAX_CONCURRENT_REQUESTS_PER_CLIENT = 100;
 /**
  * The Firestore client represents a Firestore Database and is the entry point
  * for all Firestore operations.
+ *
+ * This server SDK authenticates with IAM credentials and bypasses Firestore
+ * Security Rules; enforce per-user authorization in application code. RPC
+ * errors set `err.code` to a numeric gRPC status code (`GrpcStatus`, such as
+ * `3` INVALID_ARGUMENT, `5` NOT_FOUND, `6` ALREADY_EXISTS,
+ * `7` PERMISSION_DENIED, `8` RESOURCE_EXHAUSTED, `9` FAILED_PRECONDITION, and
+ * `10` ABORTED), rather than string codes like `'not-found'`.
  *
  * @see [Firestore Documentation]{@link https://firebase.google.com/docs/firestore/}
  *
@@ -577,11 +593,20 @@ export class Firestore implements firestore.Firestore {
    * but increases request latency for clients with fluctuating request rates.
    * If set to 0, shuts down all GRPC channels when the client becomes idle.
    * Defaults to 1.
-   * @param {boolean=} settings.ignoreUndefinedProperties Whether to skip nested
-   * properties that are set to `undefined` during object serialization. If set
-   * to `true`, these properties are skipped and not written to Firestore. If
-   * set `false` or omitted, the SDK throws an exception when it encounters
-   * properties of type `undefined`.
+   * @param {boolean=} settings.ignoreUndefinedProperties Whether to skip
+   * top-level and nested object properties set to `undefined` during
+   * serialization. If `true`, those properties are omitted, `undefined`
+   * elements are removed from arrays (compacting indices, so
+   * `[1, undefined, 2]` becomes `[1, 2]`), and non-empty nested objects whose
+   * properties are all `undefined` are omitted (explicit `{}` is kept).
+   * Warning: when `true`, passing an all-`undefined` nested object to
+   * `update()` (such as `update({a: {b: undefined}})`) or naming an `undefined`
+   * or all-`undefined` field in `set(..., {mergeFields})` keeps the path in the
+   * update mask without a value, deleting that field on the server. Standalone
+   * `undefined` arguments (such as `update('a', undefined)` or
+   * `where('a', '==', undefined)`) throw immediately, and
+   * `FieldValue.arrayUnion(undefined)` / `arrayRemove(undefined)` throw when
+   * passed to a write. If `false` or omitted, the SDK throws on `undefined`.
    * @param {boolean=} settings.preferRest Whether to force the use of HTTP/1.1 REST
    * transport until a method that requires gRPC is called. When a method requires gRPC,
    * this Firestore client will load dependent gRPC libraries and then use gRPC transport
@@ -1238,7 +1263,7 @@ export class Firestore implements firestore.Firestore {
    * @param {false=} readOnly Set to false or omit to indicate a read-write
    * transaction.
    * @param {number=} maxAttempts The maximum number of attempts for this
-   * transaction. Defaults to 5.
+   * transaction. Defaults to 5 (capped at 11 total attempts).
    * @typedef {Object} Firestore~ReadWriteTransactionOptions
    */
 
@@ -1248,7 +1273,7 @@ export class Firestore implements firestore.Firestore {
    *
    * You can use the transaction object passed to 'updateFunction' to read and
    * modify Firestore documents under lock. You have to perform all reads before
-   * before you perform any write.
+   * you perform any write.
    *
    * Transactions can be performed as read-only or read-write transactions. By
    * default, transactions are executed in read-write mode.
@@ -1256,20 +1281,31 @@ export class Firestore implements firestore.Firestore {
    * A read-write transaction obtains a pessimistic lock on all documents that
    * are read during the transaction. These locks block other transactions,
    * batched writes, and other non-transactional writes from changing that
-   * document. Any writes in a read-write transactions are committed once
+   * document. Any writes in a read-write transaction are committed once
    * 'updateFunction' resolves, which also releases all locks.
    *
-   * If a read-write transaction fails with contention, the transaction is
-   * retried up to five times. The `updateFunction` is invoked once for each
-   * attempt.
+   * If a read-write transaction fails with a retryable error, it runs up to
+   * five times total by default (1 initial attempt plus up to 4 retries;
+   * configurable via `maxAttempts`, capped at 11 total attempts).
+   * `updateFunction` must return a native `Promise` (`instanceof Promise`) and
+   * runs once per attempt, so avoid non-idempotent external side effects.
+   *
+   * Errors with a retryable numeric `code` (`ABORTED`, `RESOURCE_EXHAUSTED`,
+   * `UNAVAILABLE`, HTTP `409`, `CANCELLED`, `UNKNOWN`, `DEADLINE_EXCEEDED`,
+   * `INTERNAL`, `UNAUTHENTICATED`, and expired-transaction `INVALID_ARGUMENT`)
+   * are retried even when thrown or rejected by `updateFunction`; avoid setting
+   * those numeric codes (such as `{code: 409}`) on application errors.
+   * `RESOURCE_EXHAUSTED` and `409` reset backoff to the maximum base delay (60
+   * seconds; 30 to 90 seconds with +/-50% jitter, retained for remaining
+   * retries in the same transaction).
    *
    * Read-only transactions do not lock documents. They can be used to read
    * documents at a consistent snapshot in time, which may be up to 60 seconds
    * in the past. Read-only transactions are not retried.
    *
-   * Transactions time out after 60 seconds if no documents are read.
-   * Transactions that are not committed within than 270 seconds are also
-   * aborted. Any remaining locks are released when a transaction times out.
+   * Transactions expire after 60 seconds of idle time or if not committed
+   * within 270 seconds (held locks have a 20-second deadline). Any remaining
+   * locks are released when a transaction times out.
    *
    * @template T
    * @param {Firestore~updateFunction} updateFunction The user function to
@@ -1277,11 +1313,10 @@ export class Firestore implements firestore.Firestore {
    * @param {
    * Firestore~ReadWriteTransactionOptions|Firestore~ReadOnlyTransactionOptions=
    * } transactionOptions Transaction options.
-   * @returns {Promise<T>} If the transaction completed successfully or was
-   * explicitly aborted (by the updateFunction returning a failed Promise), the
-   * Promise returned by the updateFunction will be returned here. Else if the
-   * transaction failed, a rejected Promise with the corresponding failure
-   * error will be returned.
+   * @returns {Promise<T>} A Promise resolving to `updateFunction`'s result on
+   * success, rejecting with `updateFunction`'s error if it throws or rejects
+   * with a non-retryable error, or rejecting with the final failure error
+   * otherwise.
    *
    * @example
    * ```
@@ -1558,7 +1593,15 @@ export class Firestore implements firestore.Firestore {
   }
 
   /**
-   * Terminates the Firestore client and closes all open streams.
+   * Terminates the Firestore client and closes its internal
+   * `recursiveDelete()` `BulkWriter`, if any.
+   *
+   * Does not automatically close active `onSnapshot()` listeners or
+   * user-created `BulkWriter` instances. Unsubscribe listeners and `close()`
+   * user-created `BulkWriter` instances first; call once on shutdown rather
+   * than per request. If any remain open, the returned Promise rejects with a
+   * plain string message (not an `Error` instance). A terminated client cannot
+   * be reused.
    *
    * @returns A Promise that resolves when the client is terminated.
    */

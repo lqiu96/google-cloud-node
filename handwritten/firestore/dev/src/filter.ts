@@ -66,7 +66,10 @@ export abstract class Filter {
    * The returned Filter can be applied to [Query.where()]{@link Query#where},
    * [Filter.or()]{@link Filter#or}, or [Filter.and()]{@link Filter#and}. When
    * applied to a [Query]{@link Query} it requires that documents must satisfy
-   * one of the provided {@link Filter}s.
+   * at least one of the provided {@link Filter}s. Passing zero filters produces
+   * an empty filter that `Query.where()` ignores (leaving other filters
+   * unchanged, or matching all documents if no other filters apply; empty
+   * nested filters are also stripped). Guard empty arrays before spreading.
    *
    * @param {...Filter} filters  Optional. The {@link Filter}s
    * for OR operation. These must be created with calls to {@link Filter#where},
@@ -99,7 +102,10 @@ export abstract class Filter {
    * The returned Filter can be applied to [Query.where()]{@link Query#where},
    * [Filter.or()]{@link Filter#or}, or [Filter.and()]{@link Filter#and}. When
    * applied to a [Query]{@link Query} it requires that documents must satisfy
-   * one of the provided {@link Filter}s.
+   * all of the provided {@link Filter}s. Passing zero filters produces an empty
+   * filter that `Query.where()` ignores (leaving other filters unchanged, or
+   * matching all documents if no other filters apply; empty nested filters are
+   * also stripped). Guard empty arrays before spreading.
    *
    * @param {...Filter} filters  Optional. The {@link Filter}s
    * for AND operation. These must be created with calls to {@link Filter#where},

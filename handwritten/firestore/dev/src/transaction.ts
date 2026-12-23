@@ -448,6 +448,12 @@ export class Transaction implements firestore.Transaction {
    * updated by providing dot-separated field path strings or by providing
    * FieldPath objects.
    *
+   * Passing a nested object (such as `{a: {b: 1}}`) replaces the entire `a`
+   * map; use dot-separated paths (such as `'a.b'`) for one nested field, or
+   * `new FieldPath(...)` via alternating arguments for keys containing literal
+   * dots. Passing an empty object `{}` throws synchronously, and a
+   * `FirestoreDataConverter`'s `toFirestore()` method is not invoked.
+   *
    * A Precondition restricting this update can be specified as the last
    * argument.
    *
@@ -459,7 +465,7 @@ export class Transaction implements firestore.Transaction {
    * @param {
    * ...(Precondition|*|string|FieldPath)} preconditionOrValues -
    * An alternating list of field paths and values to update or a Precondition
-   * to to enforce on this update.
+   * to enforce on this update.
    * @throws {Error} If the provided input is not valid Firestore data.
    * @returns {Transaction} This Transaction instance. Used for
    * chaining method calls.

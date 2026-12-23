@@ -26,6 +26,10 @@ import api = google.firestore.v1;
  * An immutable object representing a geographic location in Firestore. The
  * location is represented as a latitude/longitude pair.
  *
+ * Note: `GeoPoint` does not implement `toJSON()`; `JSON.stringify()` outputs
+ * `{"_latitude":...,"_longitude":...}`. Extract `{latitude, longitude}`
+ * before returning in JSON responses.
+ *
  * @class
  */
 export class GeoPoint implements Serializable, firestore.GeoPoint {
