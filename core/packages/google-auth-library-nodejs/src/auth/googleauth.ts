@@ -193,7 +193,11 @@ export interface GoogleAuthOptions<T extends AuthClient = AnyAuthClient> {
   credentials?: JWTInput | ExternalAccountClientOptions | GdchCredentialsInput;
 
   /**
-   * `AuthClientOptions` object passed to the constructor of the client
+   * `AuthClientOptions` object passed to the constructor of the client.
+   *
+   * Pass `quotaProjectId` (or `quota_project_id`) here; `GoogleAuthOptions` has
+   * no top-level `quotaProjectId`. Non-empty `GOOGLE_CLOUD_QUOTA_PROJECT`
+   * overrides it for ADC and `apiKey` clients.
    */
   clientOptions?: Extract<
     ConstructorParameters<AnyAuthClientConstructor>[0],
@@ -334,16 +338,36 @@ export class GoogleAuth<T extends AuthClient = AuthClient> {
   }
 
   /**
-   * Obtains the default project ID for the application.
+   * Obtains the default project ID for the application. Pass `projectId` to
+   * `new GoogleAuth({projectId})` or set `GOOGLE_CLOUD_PROJECT` to avoid
+   * invoking `gcloud` or failing detection.
    *
-   * Retrieves in the following order of precedence:
-   * - The `projectId` provided in this object's construction
-   * - GCLOUD_PROJECT or GOOGLE_CLOUD_PROJECT environment variable
-   * - GOOGLE_APPLICATION_CREDENTIALS JSON file
-   * - Cloud SDK: `gcloud config config-helper --format json`
-   * - GCE project ID from metadata server
+   * Precedence order:
+   * 1. Non-empty `projectId` passed to the `GoogleAuth` constructor
+   * 2. Environment variables: `GCLOUD_PROJECT`, `GOOGLE_CLOUD_PROJECT`,
+   *    `gcloud_project`, then `google_cloud_project`
+   * 3. Cached credential (including `authClient` or prior `getClient()`), or
+   *    `keyFilename` / `keyFile`, or `GOOGLE_APPLICATION_CREDENTIALS` JSON file
+   *    (missing/unreadable files throw; `quota_project_id` is ignored; a cached
+   *    credential without `projectId` skips file lookup; inline
+   *    `credentials.project_id` is seen here only after `getClient()` or a
+   *    method calling it, and the well-known ADC file is not read first)
+   * 4. Cloud SDK: `gcloud config config-helper --format json`
+   * 5. GCE metadata server project ID
+   * 6. External account client project ID (reads inline `external_account`
+   *    credentials via `getClient()` and calls Cloud Resource Manager)
+   *
+   * Resolved project IDs are cached on this instance; failures are not cached.
+   * If no source yields a project ID, rejects with an `Error` starting with
+   * "Unable to detect a Project Id in the current environment." (`code` is
+   * unset), rather than returning `null`.
    */
   getProjectId(): Promise<string>;
+  /**
+   * Callback form of {@link GoogleAuth.getProjectId}. Passes any lookup `Error`
+   * (or missing-project error starting with "Unable to detect a Project Id in
+   * the current environment.") as the first argument.
+   */
   getProjectId(callback: ProjectIdCallback): void;
   getProjectId(callback?: ProjectIdCallback): Promise<string | null> | void {
     if (callback) {
@@ -379,13 +403,20 @@ export class GoogleAuth<T extends AuthClient = AuthClient> {
   }
 
   /**
-   * A private method for finding and caching a projectId.
+   * A private method for finding and caching a projectId (constructor
+   * `projectId` is checked in `getProjectIdAsync` before calling this).
    *
-   * Supports environments in order of precedence:
-   * - GCLOUD_PROJECT or GOOGLE_CLOUD_PROJECT environment variable
-   * - GOOGLE_APPLICATION_CREDENTIALS JSON file
+   * Precedence order:
+   * - `GCLOUD_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `gcloud_project`, then
+   *   `google_cloud_project`
+   * - Cached/pending credential, `keyFilename` / `keyFile`, or
+   *   `GOOGLE_APPLICATION_CREDENTIALS` JSON (ignores `quota_project_id`)
    * - Cloud SDK: `gcloud config config-helper --format json`
    * - GCE project ID from metadata server
+   * - External account client project ID (including inline `external_account`)
+   *
+   * Throws `new Error(GoogleAuthExceptionMessages.NO_PROJECT_ID_FOUND)` if none
+   * match (with `code` unset).
    *
    * @returns projectId
    */
@@ -805,7 +836,10 @@ export class GoogleAuth<T extends AuthClient = AuthClient> {
 
   /**
    * Create a credentials instance using the given input options.
-   * This client is not cached.
+   * This client is not cached. For `authorized_user` and `service_account`
+   * JSON, `fromJSON()` currently overwrites `options.quotaProjectId` with
+   * `json.quota_project_id` (even `undefined`), and
+   * `impersonated_service_account` omits `options`.
    *
    * **Important**: If you accept a credential configuration (credential JSON/File/Stream) from an external source for authentication to Google Cloud, you must validate it before providing it to any Google API or library. Providing an unvalidated credential configuration to Google APIs can compromise the security of your systems and data. For more information, refer to {@link https://cloud.google.com/docs/authentication/external/externally-sourced-credentials Validate credential configurations from external sources}.
    *
@@ -1351,7 +1385,8 @@ export class GoogleAuth<T extends AuthClient = AuthClient> {
 
   /**
    * Obtain the HTTP headers that will provide authorization for a given
-   * request.
+   * request. May also include `x-goog-user-project` when `quotaProjectId` is
+   * set on supporting clients (or `X-Goog-Api-Key` for API keys).
    */
   async getRequestHeaders(url?: string | URL) {
     const client = await this.getClient();
@@ -1417,10 +1452,28 @@ export class GoogleAuth<T extends AuthClient = AuthClient> {
   }
 
   /**
-   * Sign the given data with the current private key, or go out
-   * to the IAM API to sign it.
-   * @param data The data to be signed.
-   * @param endpoint A custom endpoint to use.
+   * Signs UTF-8 `data` and returns a base64-encoded signature.
+   *
+   * Dispatches in order: `Impersonated` (delegates to `client.sign(data)`,
+   * returning `signedBlob` and ignoring `endpoint` and this `GoogleAuth`'s
+   * `universeDomain`), `JWT` with a loaded `key` (local signing), or the IAM
+   * Service Account Credentials API (`:signBlob`) using `getCredentials()`.
+   *
+   * Remote `:signBlob` calls `iamcredentials.<universe>` (default
+   * `iamcredentials.googleapis.com`) and requires that API enabled plus
+   * `iam.serviceAccounts.signBlob` (for example via
+   * `roles/iam.serviceAccountTokenCreator`). User ADC (`UserRefreshClient`) has
+   * no `client_email` and cannot sign directly: ADC-loaded user credentials
+   * reject with "Cannot sign data without \`client_email\`." (passing a
+   * `UserRefreshClient` via `authClient` rejects with a missing-credentials
+   * error off GCE, or reads `service-accounts/default/email` on GCE). For local
+   * signing without a service account key file, use
+   * `gcloud auth application-default login` with
+   * `--impersonate-service-account`, or an `Impersonated` client.
+   *
+   * @param data - The UTF-8 string to sign.
+   * @param endpoint - Optional custom base endpoint ending in `/` (ignored for
+   *   `Impersonated` clients).
    *
    * @example
    * ```

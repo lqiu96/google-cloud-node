@@ -63,8 +63,11 @@ interface AuthJSONOptions {
   projectId: AuthJSONOptions['project_id'];
 
   /**
-   * The quota project ID. The quota project can be used by client libraries for the billing purpose.
-   * See {@link https://cloud.google.com/docs/quota Working with quotas}
+   * The quota project ID used by client libraries for billing and quota.
+   *
+   * See {@link AuthClient.quotaProjectId} for header, override, and client
+   * behavior, and
+   * {@link https://cloud.google.com/docs/quota | Working with quotas}.
    */
   quota_project_id: string;
 
@@ -96,6 +99,27 @@ interface AuthJSONOptions {
 export interface AuthClientOptions extends Partial<
   OriginalAndCamel<AuthJSONOptions>
 > {
+  /**
+   * Quota project ID for billing and quota (sent as `x-goog-user-project`,
+   * requiring `serviceusage.services.use`, for example via
+   * `roles/serviceusage.serviceUsageConsumer`). `request()`, `fetch()`, and
+   * `GoogleAuth.authorizeRequest()` overwrite any caller-supplied
+   * `x-goog-user-project` header. `apiKey` (without an access token or
+   * `refreshHandler`), `IdTokenClient`, `PassThroughClient`, and bare `JWT`
+   * clients without `url` or scopes do not send it. In `GoogleAuth`, non-empty
+   * `GOOGLE_CLOUD_QUOTA_PROJECT` overrides this for ADC and `apiKey` clients.
+   * `Compute` has no quota project by default unless configured here or via
+   * `GOOGLE_CLOUD_QUOTA_PROJECT`. Pass under `GoogleAuthOptions.clientOptions`.
+   * See {@link AuthClient.quotaProjectId} and
+   * {@link https://cloud.google.com/docs/quota | Working with quotas}.
+   */
+  quotaProjectId?: string;
+  /**
+   * Snake-case alias for `quotaProjectId`.
+   * See {@link AuthClient.quotaProjectId} and
+   * {@link https://cloud.google.com/docs/quota | Working with quotas}.
+   */
+  quota_project_id?: string;
   /**
    * An API key to use, optional.
    */
@@ -182,6 +206,8 @@ export interface CredentialsClient {
    *
    * The result has the form:
    * { authorization: 'Bearer <access_token_value>' }
+   * May also include `x-goog-user-project` when `quotaProjectId` is set on
+   * supporting clients (or `X-Goog-Api-Key` when using an API key).
    * @param url The URI being authorized.
    */
   getRequestHeaders(url?: string | URL): Promise<Headers>;
@@ -221,8 +247,30 @@ export abstract class AuthClient
   apiKey?: string;
   projectId?: string | null;
   /**
-   * The quota project ID. The quota project can be used by client libraries for the billing purpose.
-   * See {@link https://cloud.google.com/docs/quota Working with quotas}
+   * The quota project ID used by client libraries for billing and quota.
+   *
+   * When set, sent as the `x-goog-user-project` header, requiring
+   * `serviceusage.services.use` on that project (for example via
+   * `roles/serviceusage.serviceUsageConsumer`). `request()`, `fetch()`, and
+   * `GoogleAuth.authorizeRequest()` overwrite any caller-supplied
+   * `x-goog-user-project` header with this value. `apiKey` (unless also using
+   * an unexpired access token or `refreshHandler`), `IdTokenClient`,
+   * `PassThroughClient`, and bare `JWT` clients without `url`, `scopes`, or
+   * `defaultScopes` (on the default universe) do not send this header.
+   *
+   * In `GoogleAuth`, non-empty `GOOGLE_CLOUD_QUOTA_PROJECT` overrides
+   * `clientOptions.quotaProjectId` and ADC `quota_project_id` for ADC and
+   * `apiKey` clients (not explicit `authClient`, `credentials`, `keyFilename`,
+   * `keyFile`, `fromAPIKey()`, direct constructors, or already-cached
+   * credentials; dropped when `GdchClient` recreates with an audience).
+   * `Compute` credentials have no quota project by default unless configured in
+   * client options or `GOOGLE_CLOUD_QUOTA_PROJECT`. Pass this under
+   * `GoogleAuthOptions.clientOptions` (there is no top-level
+   * `GoogleAuthOptions.quotaProjectId`). `UserRefreshClient.fromJSON()`,
+   * `UserRefreshClient.fromStream()`, and `JWT.fromJSON()` currently overwrite
+   * this field with `json.quota_project_id` (even `undefined`); assign it after
+   * calling them if needed.
+   * See {@link https://cloud.google.com/docs/quota | Working with quotas}.
    */
   quotaProjectId?: string;
   /**

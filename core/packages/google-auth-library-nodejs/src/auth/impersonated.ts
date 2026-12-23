@@ -156,12 +156,19 @@ export class Impersonated extends OAuth2Client implements IdTokenProvider {
   }
 
   /**
-   * Signs some bytes.
+   * Signs a UTF-8 string via the IAM Service Account Credentials API
+   * (`:signBlob`) at `this.endpoint` (default
+   * `https://iamcredentials.${this.universeDomain}`). Requires that API enabled
+   * and `iam.serviceAccounts.signBlob` (for example via
+   * `roles/iam.serviceAccountTokenCreator`).
    *
-   * {@link https://cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/signBlob Reference Documentation}
-   * @param blobToSign String to sign.
+   * Unlike `GoogleAuth.sign()` (which returns only `signedBlob`), this returns
+   * `{keyId, signedBlob}`.
    *
-   * @returns A {@link SignBlobResponse} denoting the keyID and signedBlob in base64 string
+   * {@link https://cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/signBlob | Reference Documentation}
+   * @param blobToSign - String to sign.
+   *
+   * @returns A {@link SignBlobResponse} with `keyId` and base64 `signedBlob`.
    */
   async sign(blobToSign: string): Promise<SignBlobResponse> {
     const name = `projects/-/serviceAccounts/${this.targetPrincipal}`;

@@ -75,6 +75,11 @@ export interface JWTInput {
   client_id?: string;
   client_secret?: string;
   refresh_token?: string;
+  /**
+   * Optional quota project ID sent as `x-goog-user-project` on supporting
+   * clients. Overridden by non-empty `GOOGLE_CLOUD_QUOTA_PROJECT` in
+   * `GoogleAuth` ADC loading, and ignored by `GoogleAuth.getProjectId()`.
+   */
   quota_project_id?: string;
   universe_domain?: string;
 }

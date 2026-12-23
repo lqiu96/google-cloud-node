@@ -118,9 +118,14 @@ export class UserRefreshClient extends OAuth2Client {
   }
 
   /**
-   * Create a UserRefreshClient credentials instance using the given input
-   * options.
-   * @param json The input object.
+   * Populates this `UserRefreshClient` instance using the given input options.
+   *
+   * Currently assigns `this.quotaProjectId = json.quota_project_id`
+   * unconditionally, overwriting any `quotaProjectId` passed via constructor
+   * options (including `undefined` when omitted from `json`). Assign
+   * `quotaProjectId` after calling `fromJSON()` if you need to override it.
+   *
+   * @param json - The input object.
    */
   fromJSON(json: JWTInput): void {
     if (!json) {
@@ -158,9 +163,11 @@ export class UserRefreshClient extends OAuth2Client {
 
   /**
    * Create a UserRefreshClient credentials instance using the given input
-   * stream.
-   * @param inputStream The input stream.
-   * @param callback Optional callback.
+   * stream. Delegates to `fromJSON()`, so it currently overwrites any existing
+   * `quotaProjectId` with the stream's `quota_project_id` (even `undefined`).
+   *
+   * @param inputStream - The input stream.
+   * @param callback - Optional callback.
    */
   fromStream(inputStream: stream.Readable): Promise<void>;
   fromStream(

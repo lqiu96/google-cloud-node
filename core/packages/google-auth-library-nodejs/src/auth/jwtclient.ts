@@ -401,6 +401,9 @@ export class JWT extends OAuth2Client implements IdTokenProvider {
 
   /**
    * Create a JWT credentials instance using the given input options.
+   * Currently assigns `projectId` and `quotaProjectId` unconditionally from
+   * `json.project_id` and `json.quota_project_id` (overwriting constructor
+   * values, even with `undefined`).
    * @param json The input object.
    *
    * @remarks
